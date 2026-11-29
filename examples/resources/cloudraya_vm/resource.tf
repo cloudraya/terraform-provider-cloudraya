@@ -51,3 +51,7 @@ resource "cloudraya_vm" "web" {
   ssh_keypair_ids = [cloudraya_ssh_keypair.deploy.id]
   note            = "managed by terraform"
 }
+
+output "web_public_ips" {
+  value = cloudraya_vm.web.public_ips
+}

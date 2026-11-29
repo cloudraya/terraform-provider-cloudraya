@@ -17,8 +17,8 @@ data "cloudraya_vm_storage_package" "disk" {
   name = "Disk-50"
 }
 
-# A data disk attached to an existing virtual machine. Leave
-# virtual_machine_id unset for a detached volume.
+# A data disk attached to a virtual machine. CloudRaya creates every volume
+# attached to a VM; clear virtual_machine_id later to detach it in place.
 resource "cloudraya_vm_storage" "data" {
   name               = "web-01-data"
   region_id          = cloudraya_vm.web.region_id
@@ -40,7 +40,7 @@ resource "cloudraya_vm_storage" "data" {
 
 - `force_destroy` (Boolean) Sent as `force` on destroy. An attached volume is always detached before it is deleted, whatever this is set to. Defaults to `false`.
 - `project_id` (String) Project that owns the volume. Defaults to the provider's `project_id`. Changing this forces a new volume.
-- `virtual_machine_id` (String) Virtual machine the volume is attached to. Setting, clearing or changing this attaches and detaches in place; leave it unset for a detached volume.
+- `virtual_machine_id` (String) Virtual machine the volume is attached to. Required when the volume is created: CloudRaya creates every volume attached to a VM. Afterwards, clearing or changing this detaches or moves the volume in place.
 
 ### Read-Only
 

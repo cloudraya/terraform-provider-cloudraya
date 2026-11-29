@@ -23,7 +23,26 @@ var (
 	_ resource.ResourceWithConfigure   = (*volumeResource)(nil)
 	_ resource.ResourceWithImportState = (*volumeResource)(nil)
 	_ resource.ResourceWithMoveState   = (*volumeResource)(nil)
+	_ resource.ResourceWithModifyPlan  = (*volumeResource)(nil)
 )
+
+const volumeNeedsVMDetail = "CloudRaya creates every volume attached to a virtual machine, so " +
+	"`virtual_machine_id` must be set when the volume is created. It can be cleared afterwards to " +
+	"detach the volume in place."
+
+// ModifyPlan rejects, at plan time, a new volume without a VM, which the API
+// would refuse only during apply. An unknown VM (one created in the same
+// apply) passes.
+func (r *volumeResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if !req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	var vm types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("virtual_machine_id"), &vm)...)
+	if vm.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("virtual_machine_id"), "Missing virtual machine", volumeNeedsVMDetail)
+	}
+}
 
 func NewVMStorageResource() resource.Resource { return &volumeResource{} }
 
@@ -100,8 +119,9 @@ func (r *volumeResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				Required:            true,
 			},
 			"virtual_machine_id": schema.StringAttribute{
-				MarkdownDescription: "Virtual machine the volume is attached to. Setting, clearing or changing " +
-					"this attaches and detaches in place; leave it unset for a detached volume.",
+				MarkdownDescription: "Virtual machine the volume is attached to. Required when the volume is " +
+					"created: CloudRaya creates every volume attached to a VM. Afterwards, clearing or " +
+					"changing this detaches or moves the volume in place.",
 				Optional: true,
 			},
 			"project_id": schema.StringAttribute{
@@ -159,11 +179,21 @@ func (r *volumeResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
+	// The API now requires the VM at create time ("The virtual machine id
+	// field is required") and creates the volume already attached to it.
+	// ModifyPlan rejects a config without one, so this is a backstop.
+	vmID := optionalString(plan.VirtualMachineID)
+	if vmID == "" {
+		resp.Diagnostics.AddAttributeError(path.Root("virtual_machine_id"), "Missing virtual machine",
+			volumeNeedsVMDetail)
+		return
+	}
 	body := map[string]any{
-		"name":       plan.Name.ValueString(),
-		"region_id":  plan.RegionID.ValueString(),
-		"product_id": plan.ProductID.ValueString(),
-		"project_id": projectID,
+		"name":               plan.Name.ValueString(),
+		"region_id":          plan.RegionID.ValueString(),
+		"product_id":         plan.ProductID.ValueString(),
+		"project_id":         projectID,
+		"virtual_machine_id": vmID,
 	}
 
 	var created volumeAPI
@@ -182,6 +212,14 @@ func (r *volumeResource) Create(ctx context.Context, req resource.CreateRequest,
 	// for a while. Returning early would store status_label="Provisioning" and
 	// an empty volume_type, both of which drift once the volume settles.
 	vol, err := r.waitForActive(ctx, created.ID, 15*time.Minute)
+	if client.IsNotFound(err) {
+		// Seen on test-v2 with some storage packages: the platform accepts the
+		// order, then rolls the volume back during provisioning.
+		resp.Diagnostics.AddError("Volume provisioning failed",
+			"CloudRaya accepted the volume (id "+created.ID+") but removed it while provisioning, so "+
+				"nothing was created. Check that the storage package is available in this region, then apply again.")
+		return
+	}
 	if err != nil {
 		resp.Diagnostics.AddError("Volume did not finish provisioning", err.Error()+
 			"\n\nThe volume was created with id "+created.ID+" and is now tracked by Terraform.")
@@ -192,22 +230,8 @@ func (r *volumeResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	// Attach only after the volume is Active: the API rejects an attach while
-	// volume_type is still unset during provisioning ("Only datadisk volume
-	// type can be attached to virtual machine").
-	if vmID := plan.VirtualMachineID.ValueString(); vmID != "" {
-		if err := r.attach(ctx, created.ID, vmID); err != nil {
-			resp.Diagnostics.AddError("Unable to attach volume", err.Error()+
-				"\n\nThe volume was created with id "+created.ID+" and is now tracked by Terraform.")
-			r.apply(vol, &plan, projectID)
-			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-			return
-		}
-		if reread, err := r.read(ctx, created.ID); err == nil {
-			vol = reread
-		}
-	}
-
+	// No separate attach: the create call attaches the volume to the VM, and a
+	// second attach is refused with "Volume already attached".
 	r.apply(vol, &plan, projectID)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }

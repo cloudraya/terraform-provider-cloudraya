@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -60,4 +62,73 @@ func fillIfEmpty(dst *types.String, v string) {
 	if v != "" && (dst.IsNull() || dst.IsUnknown()) {
 		*dst = types.StringValue(v)
 	}
+}
+
+// pollInterval is how often the waiters below re-read an object that is still
+// settling. Tests shorten it.
+var pollInterval = 10 * time.Second
+
+// pollUntil calls check until it reports done, returns an error, the timeout
+// passes, or ctx is cancelled.
+func pollUntil(ctx context.Context, timeout time.Duration, check func() (bool, error)) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		done, err := check()
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out after %s", timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+// isProvisioning reports a status label meaning "an operation is still
+// settling". A missing status counts as settled: there is nothing to wait for.
+func isProvisioning(label *string) bool {
+	if label == nil {
+		return false
+	}
+	switch strings.ToLower(*label) {
+	case "provisioning", "processing", "updating", "pending", "attaching", "detaching":
+		return true
+	}
+	return false
+}
+
+// nullableString maps an API value the platform reports as null or "" for
+// "not set" (ports on an ICMP rule, ICMP fields on a TCP rule) onto a null
+// attribute, so an unconfigured optional attribute never flips between null
+// and "".
+func nullableString(v *string) types.String {
+	if v == nil || *v == "" {
+		return types.StringNull()
+	}
+	return types.StringValue(*v)
+}
+
+// splitImportID splits a two-part "parent/child" import ID.
+func splitImportID(id, want string) (string, string, error) {
+	parent, child, ok := strings.Cut(id, "/")
+	if !ok || parent == "" || child == "" || strings.Contains(child, "/") {
+		return "", "", fmt.Errorf("expected %q, got %q", want, id)
+	}
+	return parent, child, nil
+}
+
+// resolveProjectID returns the resource's own project_id, falling back to the
+// provider's, or "" when neither is set.
+func resolveProjectID(v types.String, providerDefault string) string {
+	if p := optionalString(v); p != "" {
+		return p
+	}
+	return providerDefault
 }

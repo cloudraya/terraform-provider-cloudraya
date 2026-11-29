@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
+	"sort"
 	"time"
 
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -50,6 +53,7 @@ type virtualMachineModel struct {
 	State          types.String `tfsdk:"state"`
 	StatusLabel    types.String `tfsdk:"status_label"`
 	CreatedAt      types.String `tfsdk:"created_at"`
+	PublicIPs      types.List   `tfsdk:"public_ips"`
 }
 
 // vmAPI mirrors the "data" object returned by the VM endpoints. Verified
@@ -151,6 +155,12 @@ func (r *virtualMachineResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"state":            schema.StringAttribute{MarkdownDescription: "Power state reported by the platform.", Computed: true},
 			"status_label":     schema.StringAttribute{MarkdownDescription: "Provisioning status label.", Computed: true},
 			"created_at":       schema.StringAttribute{MarkdownDescription: "Creation timestamp.", Computed: true, PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()}},
+			"public_ips": schema.ListAttribute{
+				MarkdownDescription: "Public IPv4 addresses attached to the VM, sorted. Empty when the VM has " +
+					"none. The VPC's source-NAT address is not included.",
+				ElementType: types.StringType,
+				Computed:    true,
+			},
 		},
 	}
 }
@@ -229,6 +239,11 @@ func (r *virtualMachineResource) Create(ctx context.Context, req resource.Create
 	}
 
 	r.applyComputed(vm, &plan, projectID)
+	plan.PublicIPs, err = r.publicIPs(ctx, vm.ID, plan.ProjectID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read virtual machine public IPs", err.Error())
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -253,6 +268,11 @@ func (r *virtualMachineResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 
 	r.applyAll(&vm, &state, state.ProjectID.ValueString())
+	state.PublicIPs, err = r.publicIPs(ctx, vm.ID, state.ProjectID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read virtual machine public IPs", err.Error())
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
@@ -323,6 +343,11 @@ func (r *virtualMachineResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 	r.applyComputed(vm, &plan, state.ProjectID.ValueString())
+	plan.PublicIPs, err = r.publicIPs(ctx, vm.ID, plan.ProjectID.ValueString())
+	if err != nil {
+		resp.Diagnostics.AddError("Unable to read virtual machine public IPs", err.Error())
+		return
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
@@ -430,6 +455,38 @@ func (r *virtualMachineResource) applyComputed(vm *vmAPI, m *virtualMachineModel
 	m.State = types.StringValue(vm.State.Value)
 	m.StatusLabel = types.StringValue(vm.Status.Label)
 	m.CreatedAt = types.StringValue(vm.CreatedAt)
+}
+
+// publicIPListAPI mirrors GET /v1/ips/public on the network service. The list
+// is filtered server-side by resource_id; resource_type keeps a VM's own
+// addresses apart from the VPC router's source-NAT address.
+type publicIPListAPI struct {
+	PublicIPs []struct {
+		Address string `json:"address"`
+	} `json:"public_ips"`
+}
+
+// publicIPs returns the VM's public addresses. The VM endpoints do not report
+// them, so they come from the network service. Sorting keeps the list stable
+// between refreshes, so a reordering on the platform never shows up as drift.
+func (r *virtualMachineResource) publicIPs(ctx context.Context, vmID, projectID string) (types.List, error) {
+	var list publicIPListAPI
+	q := url.Values{"project_id": {projectID}, "resource_id": {vmID}, "resource_type": {"vm"}}
+	if err := r.client.Do(ctx, http.MethodGet, client.ServiceNetwork, "/v1/ips/public?"+q.Encode(), nil, &list); err != nil {
+		return types.ListNull(types.StringType), err
+	}
+	addrs := make([]attr.Value, 0, len(list.PublicIPs))
+	sorted := make([]string, 0, len(list.PublicIPs))
+	for _, ip := range list.PublicIPs {
+		if ip.Address != "" {
+			sorted = append(sorted, ip.Address)
+		}
+	}
+	sort.Strings(sorted)
+	for _, a := range sorted {
+		addrs = append(addrs, types.StringValue(a))
+	}
+	return types.ListValueMust(types.StringType, addrs), nil
 }
 
 // applyAll additionally refreshes the configured attributes from the API. Only

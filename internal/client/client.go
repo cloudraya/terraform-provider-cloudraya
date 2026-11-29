@@ -140,86 +140,6 @@ func serviceUnavailable(err error) bool {
 	return apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode >= 500
 }
 
-// envelope is the shape every CloudRaya endpoint responds with. Validation
-// failures put the useful part in "error" — a list of per-field messages —
-// while "message" is only a generic "Please Check Your Request".
-type envelope struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data"`
-	// "error" is a list of per-field objects on a 422 but a bare string on a
-	// 400, so it is decoded lazily rather than into one fixed shape.
-	Errors json.RawMessage `json:"error"`
-}
-
-type fieldError struct {
-	Field   string `json:"field"`
-	Message string `json:"message"`
-}
-
-// fieldErrors renders the "error" member whichever shape it arrived in.
-func (e envelope) fieldErrors() string {
-	if len(e.Errors) == 0 || string(e.Errors) == "null" {
-		return ""
-	}
-	var list []fieldError
-	if err := json.Unmarshal(e.Errors, &list); err == nil {
-		parts := make([]string, 0, len(list))
-		for _, fe := range list {
-			switch {
-			case fe.Field != "" && fe.Message != "":
-				parts = append(parts, fe.Field+": "+fe.Message)
-			case fe.Message != "":
-				parts = append(parts, fe.Message)
-			}
-		}
-		return strings.Join(parts, "; ")
-	}
-	var s string
-	if err := json.Unmarshal(e.Errors, &s); err == nil {
-		return s
-	}
-	return ""
-}
-
-// Error carries the HTTP status so callers can distinguish "gone" (404) from a
-// real failure — Terraform reads must remove state on 404 rather than error.
-type Error struct {
-	StatusCode int
-	Message    string
-	Body       string
-}
-
-func (e *Error) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("cloudraya: %s (HTTP %d)", e.Message, e.StatusCode)
-	}
-	return fmt.Sprintf("cloudraya: HTTP %d: %s", e.StatusCode, e.Body)
-}
-
-func IsNotFound(err error) bool {
-	var apiErr *Error
-	if ok := asError(err, &apiErr); ok {
-		return apiErr.StatusCode == http.StatusNotFound
-	}
-	return false
-}
-
-func asError(err error, target **Error) bool {
-	for err != nil {
-		if e, ok := err.(*Error); ok {
-			*target = e
-			return true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
-}
-
 // Do performs a request against one service and unmarshals the envelope's
 // "data" field into out. out may be nil when the response body is not needed.
 //
@@ -279,23 +199,13 @@ func (c *Client) raw(ctx context.Context, method, service, path string, body, ou
 		return fmt.Errorf("reading response from %s %s: %w", method, endpoint, err)
 	}
 
-	var env envelope
-	// A non-JSON body (gateway error page, proxy 502) must not be reported as a
-	// decode failure: the status code is the useful signal.
-	decodeErr := json.Unmarshal(raw, &env)
-
+	// A non-JSON error body (gateway error page, proxy 502) must not be
+	// reported as a decode failure: the status code is the useful signal.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		message := env.Message
-		if decodeErr != nil {
-			message = ""
-		} else if details := env.fieldErrors(); details != "" && details != message {
-			// On a validation failure the per-field messages are what tell the
-			// operator what to fix; the top-level message is generic.
-			message = message + " (" + details + ")"
-		}
-		return &Error{StatusCode: resp.StatusCode, Message: message, Body: truncate(string(raw), 500)}
+		return newError(resp.StatusCode, raw)
 	}
-	if decodeErr != nil {
+	var env envelope
+	if decodeErr := json.Unmarshal(raw, &env); decodeErr != nil {
 		return fmt.Errorf("decoding response from %s %s: %w (body: %s)",
 			method, endpoint, decodeErr, truncate(string(raw), 200))
 	}

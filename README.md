@@ -13,6 +13,15 @@ through the [CloudRaya API](https://developers.cloudraya.com).
 | [`cloudraya_vpc`](docs/resources/vpc.md) | VPCs, together with their first subnet and ACL |
 | [`cloudraya_vpc_network`](docs/resources/vpc_network.md) | Additional subnets inside a VPC |
 | [`cloudraya_ssh_keypair`](docs/resources/ssh_keypair.md) | SSH public keys authorised on VMs |
+| [`cloudraya_network_acl`](docs/resources/network_acl.md) | Network ACLs in a VPC |
+| [`cloudraya_network_acl_rule`](docs/resources/network_acl_rule.md) | Ordered allow/deny rules in a network ACL |
+| [`cloudraya_security_profile`](docs/resources/security_profile.md) | Reusable inbound firewall rule sets for VMs |
+| [`cloudraya_private_ip`](docs/resources/private_ip.md) | Additional private IPs on a VM |
+| [`cloudraya_public_ip`](docs/resources/public_ip.md) | Public IPs statically NATed to a VM's private IP |
+| [`cloudraya_load_balancer`](docs/resources/load_balancer.md) | Load balancer rules and their member private IPs |
+| [`cloudraya_snapshot`](docs/resources/snapshot.md) | Point-in-time snapshots of a volume |
+| [`cloudraya_volume_backup_schedule`](docs/resources/volume_backup_schedule.md) | Automatic daily, weekly or monthly volume snapshots |
+| [`cloudraya_vm_schedule`](docs/resources/vm_schedule.md) | Weekly VM start and stop times |
 
 | Data source | Looks up |
 |---|---|
@@ -21,6 +30,7 @@ through the [CloudRaya API](https://developers.cloudraya.com).
 | [`cloudraya_template`](docs/data-sources/template.md) | An OS template offered in a region |
 | [`cloudraya_vm_storage_package`](docs/data-sources/vm_storage_package.md) | A data-disk package |
 | [`cloudraya_vpc_network`](docs/data-sources/vpc_network.md) | An existing subnet by name |
+| [`cloudraya_snapshot_package`](docs/data-sources/snapshot_package.md) | A snapshot storage package |
 
 The data sources let a configuration refer to everything by name instead of
 copying IDs around. Package and template lookups also check that the item is
@@ -171,6 +181,14 @@ no replacements. These updates record values the API only returns at creation
 time, such as a VPC's `initial_subnet` and `initial_acl` blocks. CloudRaya does
 not report which SSH keypairs a VM has, so that same apply also re-applies the
 VM's configured `ssh_keypair_ids`. After it, the plan is clean.
+
+## Upgrading from 0.2.x
+
+Version 0.3.0 needs no changes for existing resources. One behaviour follows
+the API: CloudRaya now creates every volume attached to a virtual machine, so a
+new `cloudraya_vm_storage` must set `virtual_machine_id`. A configuration
+without one is rejected at plan time. Volumes already in state are unaffected,
+and clearing `virtual_machine_id` afterwards still detaches the volume in place.
 
 ## Upgrading from 0.1.x
 

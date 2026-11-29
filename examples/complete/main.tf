@@ -69,6 +69,10 @@ output "vm_state" {
   value = cloudraya_vm.web.state
 }
 
+output "vm_public_ips" {
+  value = cloudraya_vm.web.public_ips
+}
+
 output "data_disk_gb" {
   value = cloudraya_vm_storage.data.disk_size_gb
 }

@@ -125,6 +125,15 @@ func (p *cloudrayaProvider) Resources(_ context.Context) []func() resource.Resou
 		NewVPCResource,
 		NewVPCNetworkResource,
 		NewSSHKeypairResource,
+		NewNetworkACLResource,
+		NewNetworkACLRuleResource,
+		NewSecurityProfileResource,
+		NewPrivateIPResource,
+		NewPublicIPResource,
+		NewLoadBalancerResource,
+		NewSnapshotResource,
+		NewVolumeBackupScheduleResource,
+		NewVMScheduleResource,
 	}
 }
 
@@ -135,6 +144,7 @@ func (p *cloudrayaProvider) DataSources(_ context.Context) []func() datasource.D
 		NewTemplateDataSource,
 		NewVMStoragePackageDataSource,
 		NewVPCNetworkDataSource,
+		NewSnapshotPackageDataSource,
 	}
 }
 
